@@ -1,8 +1,14 @@
-# Doc2EPUB cho macOS
+# Doc2EPUB
 
-Doc2EPUB chuyển PDF, Word (.docx), TXT, Markdown và HTML thành sách EPUB 3 có chữ tự dàn theo màn hình. Bản 1.0 dành cho **Apple Silicon**. Bundle đặt mốc tối thiểu **macOS 15**.
+Doc2EPUB chuyển PDF, Word (.docx), TXT, Markdown và HTML thành sách EPUB 3 có chữ tự dàn theo màn hình.
 
-## Cài và dùng
+## Dùng trên web
+
+Mở [Doc2EPUB](https://doc2epub.teakay1311.workers.dev/), chọn hoặc kéo thả tài liệu, rồi tạo và tải EPUB. Trình duyệt xử lý tài liệu ngay trong tab. Hãy tải kết quả trước khi đóng hoặc tải lại trang. Giới hạn là 80 MiB mỗi tệp.
+
+## Cài và dùng trên macOS
+
+Bản 1.0 dành cho **Apple Silicon** và yêu cầu **macOS 15** trở lên.
 
 1. Tải [Doc2EPUB-1.0.0-arm64.dmg](https://github.com/teakay1311/Doc2Epub/releases/download/v1.0.0/Doc2EPUB-1.0.0-arm64.dmg), mở tệp và kéo **Doc2EPUB** vào **Applications**.
 2. Kéo thả tài liệu vào cửa sổ hoặc nhấn **⌘O**. Nếu chọn nhiều tệp, ứng dụng mở hàng đợi.

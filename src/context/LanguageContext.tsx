@@ -12,9 +12,9 @@ const LanguageContext = createContext<LanguageContextType | undefined>(undefined
 
 const STORAGE_KEY = 'doc2epub_lang';
 
-export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+export const LanguageProvider: React.FC<{ children: React.ReactNode; persist?: boolean }> = ({ children, persist = true }) => {
   const [language, setLanguageState] = useState<Language>(() => {
-    if (typeof window !== 'undefined') {
+    if (persist && typeof window !== 'undefined') {
       const saved = localStorage.getItem(STORAGE_KEY) as Language;
       if (saved === 'vi' || saved === 'en') return saved;
     }
@@ -23,9 +23,8 @@ export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const setLanguage = (lang: Language) => {
     setLanguageState(lang);
-    if (typeof window !== 'undefined') {
+    if (persist && typeof window !== 'undefined') {
       localStorage.setItem(STORAGE_KEY, lang);
-      document.documentElement.lang = lang;
     }
   };
 

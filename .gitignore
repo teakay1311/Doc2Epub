@@ -4,3 +4,4 @@ public/converter-assets/
 src-tauri/target/
 src-tauri/gen/
 out/
+.cloudflare/

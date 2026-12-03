@@ -98,9 +98,11 @@ export interface EpubValidationResult {
   assetCount: number;
 }
 
+export type DocumentInput = { path: string; name: string } | { file: File; name: string };
+
 export interface BatchItem {
   id: string;
-  input: { path: string; name: string };
+  input: DocumentInput;
   status: 'pending' | 'processing' | 'done' | 'error';
   resultBlob?: Blob;
   error?: string;

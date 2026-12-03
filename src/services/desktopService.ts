@@ -5,16 +5,17 @@ import { open } from '@tauri-apps/plugin-dialog';
 import { readFile, stat } from '@tauri-apps/plugin-fs';
 import { documentExtensions, maxDocumentBytes } from './documentService';
 import { SAMPLE_DOCUMENTS } from './sampleDocuments';
+import { epubFilename } from '../utils/epubFilename';
 import type { Language } from '../i18n/translations';
-import type { BatchItem } from '../types/document';
+import type { DocumentInput } from '../types/document';
 
-export type DocumentInput = BatchItem['input'];
+type DesktopInput = Extract<DocumentInput, { path: string }>;
 
-export function inputAtPath(path: string): DocumentInput {
+export function inputAtPath(path: string): DesktopInput {
   return { path, name: path.split('/').pop() || path };
 }
 
-export async function chooseDocuments(language: Language): Promise<DocumentInput[]> {
+export async function chooseDocuments(language: Language): Promise<DesktopInput[]> {
   const paths = await open({
     title: language === 'vi' ? 'Mở tài liệu' : 'Open documents',
     multiple: true,
@@ -23,7 +24,7 @@ export async function chooseDocuments(language: Language): Promise<DocumentInput
   return (paths || []).map(inputAtPath);
 }
 
-export async function readInput(input: DocumentInput): Promise<File> {
+export async function readInput(input: DesktopInput): Promise<File> {
   const extension = input.name.split('.').pop()?.toLowerCase();
   if (!extension || !documentExtensions.includes(extension)) throw new Error('UNSUPPORTED_FILE');
   const metadata = await stat(input.path);
@@ -35,7 +36,7 @@ export async function readInput(input: DocumentInput): Promise<File> {
 }
 
 export function listenForDrops(
-  onDrop: (inputs: DocumentInput[]) => void,
+  onDrop: (inputs: DesktopInput[]) => void,
   onHover: (isOver: boolean) => void
 ) {
   return getCurrentWebview().onDragDropEvent(({ payload }) => {
@@ -45,9 +46,8 @@ export function listenForDrops(
 }
 
 export async function saveEpub(blob: Blob, filename: string, language: Language): Promise<boolean> {
-  const name = filename.replace(/\.[^/.]+$/, '').replace(/[/:\u0000-\u001f]/g, '_').trim() || 'Doc2EPUB';
   return invoke<boolean>('save_epub', await blob.arrayBuffer(), {
-    headers: { 'x-epub-filename': encodeURIComponent(`${name}.epub`), 'x-app-language': language }
+    headers: { 'x-epub-filename': encodeURIComponent(epubFilename(filename)), 'x-app-language': language }
   });
 }
 
