@@ -19,7 +19,8 @@ const messages: Record<string, [string, string]> = {
   JPEG_CHECK_LIMIT: ['Ảnh JPEG vượt giới hạn xử lý của bộ kiểm tra ảnh.', 'A JPEG exceeds the image validator’s resource limits.'],
   PNG_CHECK_FAILED: ['Không thể chạy bộ kiểm tra ảnh PNG. Hãy thử xuất lại.', 'The PNG validator failed. Try exporting again.'],
   PNG_CHECK_TIMEOUT: ['Kiểm tra ảnh PNG vượt quá 30 giây. Hãy thử xuất lại.', 'PNG validation exceeded 30 seconds.'],
-  EPUB_SAVED: ['Đã lưu EPUB.', 'EPUB saved.']
+  EPUB_SAVED: ['Đã lưu EPUB.', 'EPUB saved.'],
+  EPUB_READY: ['EPUB đã sẵn sàng để tải.', 'Your EPUB is ready to download.']
 };
 
 export function documentErrorCode(error: unknown): string {
@@ -38,9 +39,10 @@ export function formatDocumentMessage(message: string, language: Language): stri
 
 export type DocumentNotice =
   | { kind: 'error'; message: string }
-  | { kind: 'saved'; warnings: string[] };
+  | { kind: 'saved' | 'ready'; warnings: string[] };
 
 export function formatDocumentNotice(notice: DocumentNotice, language: Language): string {
   if (notice.kind === 'error') return formatDocumentMessage(notice.message, language);
-  return ['EPUB_SAVED', ...notice.warnings].map(code => formatDocumentMessage(code, language)).join(' ');
+  const code = notice.kind === 'ready' ? 'EPUB_READY' : 'EPUB_SAVED';
+  return [code, ...notice.warnings].map(message => formatDocumentMessage(message, language)).join(' ');
 }

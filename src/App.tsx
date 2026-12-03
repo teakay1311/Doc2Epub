@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
+import { isTauri } from '@tauri-apps/api/core';
 import { BookOpen, FileUp, LoaderCircle, Settings2 } from 'lucide-react';
 import type { PdfSession } from './services/pdfService';
-import type { BatchItem, NormalizedDocument } from './types/document';
+import type { BatchItem, DocumentInput, NormalizedDocument } from './types/document';
 import { LanguageProvider, useLanguage } from './context/LanguageContext';
 import { documentErrorCode, formatDocumentNotice, type DocumentNotice } from './i18n/documentMessages';
-import { parseDocumentFile } from './services/documentService';
+import { documentExtensions, parseDocumentFile } from './services/documentService';
 import { chooseDocuments, listenForDrops, readInput, saveEpub, setDesktopMenu } from './services/desktopService';
-import type { DocumentInput } from './services/desktopService';
 import { SAMPLE_DOCUMENTS } from './services/sampleDocuments';
 import { parseHtmlDocument, parseMarkdown, parsePlainText } from './services/textService';
 import {
@@ -21,8 +21,19 @@ import { ChapterManager } from './components/ChapterManager';
 import { ContentPreview } from './components/ContentPreview';
 import { DocumentSettings } from './components/DocumentSettings';
 import { OcrPanel } from './components/OcrPanel';
+import { EpubDownload } from './components/EpubDownload';
 
 type Task = 'open' | 'parse' | 'ocr' | 'export' | 'queue' | 'save';
+const desktop = isTauri();
+const acceptedDocuments = documentExtensions.map(extension => `.${extension}`).join(',');
+
+function browserInputs(files: FileList | null): DocumentInput[] {
+  return Array.from(files ?? [], file => ({ file, name: file.name }));
+}
+
+async function parseInput(input: DocumentInput, onPdfPage?: (current: number, total: number) => void) {
+  return parseDocumentFile('file' in input ? input.file : await readInput(input), onPdfPage);
+}
 
 function AppContent() {
   const { language, setLanguage, t } = useLanguage();
@@ -37,7 +48,10 @@ function AppContent() {
   const [progressText, setProgressText] = useState('');
   const [ocrProgress, setOcrProgress] = useState<OcrProgressUpdate | null>(null);
   const [notice, setNotice] = useState<DocumentNotice | null>(null);
+  const [exported, setExported] = useState<Blob | null>(null);
   const pdf = useRef<PdfSession | undefined>(undefined);
+  const filePicker = useRef<HTMLInputElement>(null);
+  const pickForQueue = useRef(false);
   const taskRef = useRef<Task | null>(null);
   const cancellation = useRef<AbortController | null>(null);
 
@@ -60,6 +74,11 @@ function AppContent() {
     setNotice({ kind: 'error', message: documentErrorCode(error) });
   }
 
+  function clearPreparedExport() {
+    setExported(null);
+    setNotice(current => current?.kind === 'ready' ? null : current);
+  }
+
   function addBatch(inputs: DocumentInput[]) {
     setBatchItems(items => [...items, ...inputs.map(input => ({
       id: crypto.randomUUID(), input, status: 'pending' as const
@@ -77,6 +96,7 @@ function AppContent() {
     const previous = pdf.current;
     pdf.current = proxy;
     if (previous) void previous.dispose().catch(console.warn);
+    setExported(null);
     setDoc(next);
     setChapterId(next.chapters[0]?.id || '');
     setSettingsOpen(false);
@@ -91,7 +111,7 @@ function AppContent() {
     if (!start('parse')) return;
     let proxy: PdfSession | undefined;
     try {
-      const parsed = await parseDocumentFile(await readInput(inputs[0]), (current, total) =>
+      const parsed = await parseInput(inputs[0], (current, total) =>
         setProgressText(`${vi ? 'Đang đọc trang' : 'Reading page'} ${current}/${total}`));
       proxy = parsed.pdf;
       await showDocument(parsed.doc, proxy);
@@ -104,6 +124,12 @@ function AppContent() {
   }
 
   async function openFiles(toQueue = false) {
+    if (!desktop) {
+      if (taskRef.current) return;
+      pickForQueue.current = toQueue;
+      filePicker.current?.click();
+      return;
+    }
     if (!start('open')) return;
     let inputs: DocumentInput[];
     try {
@@ -140,6 +166,7 @@ function AppContent() {
       const updated = applyOcrResultsToDocument(doc, results);
       setChapterId(current => updated.chapters.some(chapter => chapter.id === current)
         ? current : (updated.chapters[0]?.id || ''));
+      setExported(null);
       setDoc(updated);
     } catch (error) {
       if (!controller.signal.aborted) reportError(error);
@@ -158,11 +185,17 @@ function AppContent() {
 
   async function exportDocument() {
     if (!doc || queueOpen || !start('export')) return;
+    setExported(null);
     const controller = new AbortController();
     cancellation.current = controller;
     try {
       const { blob, warnings } = await packageDocument(doc, controller.signal);
       controller.signal.throwIfAborted();
+      if (!desktop) {
+        setExported(blob);
+        setNotice({ kind: 'ready', warnings });
+        return;
+      }
       cancellation.current = null;
       const saved = await saveEpub(blob, doc.filename, language);
       if (saved) setNotice({ kind: 'saved', warnings });
@@ -184,7 +217,7 @@ function AppContent() {
         update(item.id, { status: 'processing', error: undefined, emptyOcrPages: undefined });
         let proxy: PdfSession | undefined;
         try {
-          const parsed = await parseDocumentFile(await readInput(item.input));
+          const parsed = await parseInput(item.input);
           proxy = parsed.pdf;
           const pages = pagesForOcr(parsed.doc, 'scanned-only');
           const converted = proxy && pages.length > 0
@@ -222,22 +255,57 @@ function AppContent() {
   const currentActions = useRef({ receive, openFiles, exportDocument, showSample, reportError, queueOpen });
   currentActions.current = { receive, openFiles, exportDocument, showSample, reportError, queueOpen };
   useEffect(() => {
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') cancellation.current?.abort();
+    };
+    window.addEventListener('keydown', escape);
+    return () => window.removeEventListener('keydown', escape);
+  }, []);
+  useEffect(() => {
+    if (!desktop) {
+      const dragover = (event: DragEvent) => {
+        if (!event.dataTransfer?.types.includes('Files')) return;
+        event.preventDefault();
+        setUseDropStyle(!taskRef.current);
+      };
+      const dragleave = (event: DragEvent) => {
+        if (!event.relatedTarget) setUseDropStyle(false);
+      };
+      const drop = (event: DragEvent) => {
+        if (!event.dataTransfer?.types.includes('Files')) return;
+        event.preventDefault();
+        setUseDropStyle(false);
+        void currentActions.current.receive(browserInputs(event.dataTransfer.files), currentActions.current.queueOpen);
+      };
+      const restorePage = (event: PageTransitionEvent) => {
+        if (event.persisted) window.location.reload();
+      };
+      window.addEventListener('dragover', dragover);
+      window.addEventListener('dragleave', dragleave);
+      window.addEventListener('drop', drop);
+      window.addEventListener('pageshow', restorePage);
+      return () => {
+        window.removeEventListener('dragover', dragover);
+        window.removeEventListener('dragleave', dragleave);
+        window.removeEventListener('drop', drop);
+        window.removeEventListener('pageshow', restorePage);
+        cancellation.current?.abort();
+        void pdf.current?.dispose().catch(console.warn);
+        pdf.current = undefined;
+      };
+    }
     let active = true;
     const listener = listenForDrops(inputs => {
       if (active) void currentActions.current.receive(inputs, currentActions.current.queueOpen);
     }, over => { if (active) setUseDropStyle(over); });
     listener.catch(error => { if (active) currentActions.current.reportError(error); });
-    const escape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') cancellation.current?.abort();
-    };
-    window.addEventListener('keydown', escape);
     return () => {
       active = false;
-      window.removeEventListener('keydown', escape);
       void listener.then(unlisten => unlisten()).catch(console.warn);
     };
   }, []);
   useEffect(() => {
+    if (!desktop) return;
     void setDesktopMenu(language, {
       open: () => void currentActions.current.openFiles(),
       export: () => void currentActions.current.exportDocument(),
@@ -249,6 +317,7 @@ function AppContent() {
 
   const openLabel = vi ? 'Mở tài liệu…' : 'Open documents…';
   const exportLabel = vi ? 'Xuất EPUB…' : 'Export EPUB…';
+  const downloadLabel = vi ? 'Tải EPUB' : 'Download EPUB';
   const taskMessage = progressText || (task === 'parse' ? vi ? 'Đang đọc tài liệu…' : 'Reading document…'
     : task === 'export' ? vi ? 'Đang tạo EPUB…' : 'Preparing EPUB…' : '');
   const renderedNotice = notice && { text: formatDocumentNotice(notice, language), error: notice.kind === 'error' };
@@ -259,6 +328,27 @@ function AppContent() {
 
   return (
     <main className={`mx-auto flex min-h-screen max-w-[87rem] flex-col p-4 sm:p-6 ${useDropStyle ? 'bg-indigo-50/70' : ''}`}>
+      {!desktop && <>
+        <input ref={filePicker} type="file" accept={acceptedDocuments} multiple hidden
+          onChange={event => {
+            const inputs = browserInputs(event.currentTarget.files);
+            event.currentTarget.value = '';
+            void receive(inputs, pickForQueue.current);
+          }} />
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <span className="font-semibold">Doc2EPUB</span>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" onClick={() => setQueueOpen(true)}
+              className="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm">{t.header.batchQueue}</button>
+            <select aria-label={vi ? 'Ngôn ngữ giao diện' : 'Interface language'} value={language}
+              onChange={event => setLanguage(event.currentTarget.value === 'en' ? 'en' : 'vi')}
+              className="rounded-md border border-slate-300 bg-white px-2 py-2 text-sm">
+              <option value="vi" lang="vi">Tiếng Việt</option>
+              <option value="en" lang="en">English</option>
+            </select>
+          </div>
+        </div>
+      </>}
       {doc ? (
         <div className="space-y-4">
           <header className="flex flex-wrap items-center gap-2">
@@ -277,6 +367,8 @@ function AppContent() {
               className="rounded-md bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50">
               {exportLabel}
             </button>
+            {exported && <EpubDownload blob={exported} filename={doc.filename} label={downloadLabel}
+              className="rounded-md border border-indigo-600 bg-white px-4 py-2 text-sm font-semibold text-indigo-800" />}
           </header>
           {noticeBanner}
           {taskMessage && <p role="status" className="flex items-center gap-2 text-sm text-slate-600">
@@ -301,10 +393,16 @@ function AppContent() {
                   {doc.stats.pageCount ? ` · ${doc.stats.pageCount} ${t.settings.pages}` : ''}
                 </p>
                 <DocumentSettings key={doc.id} metadata={doc.metadata} coverCandidates={doc.coverCandidates}
-                  onUpdateMetadata={metadata => setDoc(current => current?.id === doc.id
-                    ? { ...current, metadata: { ...current.metadata, ...metadata } } : current)} />
+                  onUpdateMetadata={metadata => {
+                    clearPreparedExport();
+                    setDoc(current => current?.id === doc.id
+                      ? { ...current, metadata: { ...current.metadata, ...metadata } } : current);
+                  }} />
                 <ChapterManager chapters={doc.chapters} selectedChapterId={chapterId}
-                  onSelectChapter={setChapterId} onUpdateChapters={chapters => setDoc({ ...doc, chapters })} />
+                  onSelectChapter={setChapterId} onUpdateChapters={chapters => {
+                    clearPreparedExport();
+                    setDoc({ ...doc, chapters });
+                  }} />
               </fieldset>
             </aside>}
           </div>
@@ -312,7 +410,7 @@ function AppContent() {
       ) : (
         <div className="mx-auto flex w-full max-w-xl flex-1 flex-col justify-center gap-4">
           {noticeBanner}
-          <section className={`flex flex-col items-center gap-4 rounded-2xl border border-dashed p-12 text-center ${useDropStyle ? 'border-indigo-500 bg-indigo-50' : 'border-slate-300 bg-white'}`}>
+          <section className={`flex flex-col items-center gap-4 rounded-2xl border border-dashed p-6 text-center sm:p-12 ${useDropStyle ? 'border-indigo-500 bg-indigo-50' : 'border-slate-300 bg-white'}`}>
             <BookOpen size={34} className="text-indigo-600" aria-hidden="true" />
             <h1 className="text-xl font-semibold">{vi ? 'Kéo thả tài liệu vào đây' : 'Drop documents here'}</h1>
             <button type="button" onClick={() => openFiles()} disabled={!!task}
@@ -320,6 +418,10 @@ function AppContent() {
               <FileUp size={16} aria-hidden="true" />{openLabel}
             </button>
             <p className="text-xs text-slate-600">PDF, DOCX, TXT, Markdown, HTML</p>
+            {!desktop && <p className="text-sm text-slate-600">
+              {vi ? 'Tối đa 80 MiB mỗi tệp. Tài liệu được xử lý trong tab này. Hãy tải EPUB trước khi tải lại hoặc đóng trang.'
+                : 'Up to 80 MiB per file. Documents are processed in this tab. Download your EPUB before reloading or closing the page.'}
+            </p>}
             {taskMessage && <p role="status" className="text-sm text-slate-600">{taskMessage}</p>}
           </section>
         </div>
@@ -327,11 +429,11 @@ function AppContent() {
       <BatchQueueModal items={batchItems} isOpen={queueOpen} isBusy={!!task} isProcessing={task === 'queue'}
         onClose={() => setQueueOpen(false)} onAdd={() => openFiles(true)}
         onRemove={id => setBatchItems(items => items.filter(item => item.id !== id))}
-        onRun={processBatch} onSave={saveBatchItem} notice={renderedNotice} />
+        onRun={processBatch} onSave={desktop ? saveBatchItem : undefined} notice={renderedNotice} />
     </main>
   );
 }
 
 export default function App() {
-  return <LanguageProvider><AppContent /></LanguageProvider>;
+  return <LanguageProvider persist={desktop}><AppContent /></LanguageProvider>;
 }

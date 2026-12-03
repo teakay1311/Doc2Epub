@@ -3,6 +3,7 @@ import { X, Trash2 } from 'lucide-react';
 import type { BatchItem } from '../types/document';
 import { useLanguage } from '../context/LanguageContext';
 import { formatDocumentMessage } from '../i18n/documentMessages';
+import { EpubDownload } from './EpubDownload';
 
 interface BatchQueueProps {
   items: BatchItem[];
@@ -13,7 +14,7 @@ interface BatchQueueProps {
   onAdd: () => void;
   onRemove: (id: string) => void;
   onRun: () => void;
-  onSave: (item: BatchItem) => void;
+  onSave?: (item: BatchItem) => void;
   notice: { text: string; error?: boolean } | null;
 }
 
@@ -25,10 +26,11 @@ export function BatchQueueModal({ items, isOpen, isBusy, isProcessing, onClose, 
   const pathCounts = new Map<string, number>();
   for (const { input } of items) {
     nameCounts.set(input.name, (nameCounts.get(input.name) || 0) + 1);
-    pathCounts.set(input.path, (pathCounts.get(input.path) || 0) + 1);
+    if ('path' in input) pathCounts.set(input.path, (pathCounts.get(input.path) || 0) + 1);
   }
   const occurrences = new Map<string, number>();
   const saveLabel = vi ? 'Lưu EPUB…' : 'Save EPUB…';
+  const downloadLabel = vi ? 'Tải EPUB' : 'Download EPUB';
   useEffect(() => {
     if (isOpen) dialog.current?.showModal();
     else dialog.current?.close();
@@ -53,12 +55,16 @@ export function BatchQueueModal({ items, isOpen, isBusy, isProcessing, onClose, 
       {items.length === 0 && <p className="p-5 text-sm text-slate-600">{t.batch.emptyDesc}</p>}
       <ul className="divide-y divide-slate-100 px-4">
         {items.map(item => {
-          const { name, path } = item.input;
-          const occurrence = (occurrences.get(path) || 0) + 1;
-          occurrences.set(path, occurrence);
-          const folder = path.slice(0, path.lastIndexOf('/')) || '/';
-          const origin = (nameCounts.get(name) || 0) > 1
-            ? folder + ((pathCounts.get(path) || 0) > 1 ? ` · #${occurrence}` : '') : '';
+          const { name } = item.input;
+          const path = 'path' in item.input ? item.input.path : undefined;
+          const key = path ?? name;
+          const occurrence = (occurrences.get(key) || 0) + 1;
+          occurrences.set(key, occurrence);
+          let origin = '';
+          if ((nameCounts.get(name) || 0) > 1) {
+            const folder = path ? path.slice(0, path.lastIndexOf('/')) || '/' : '';
+            origin = path ? folder + ((pathCounts.get(path) || 0) > 1 ? ` · #${occurrence}` : '') : `#${occurrence}`;
+          }
           const source = origin ? `${name} — ${origin}` : name;
           return <li key={item.id} className="flex items-start gap-3 py-3 text-sm">
             <div className="min-w-0 grow">
@@ -75,9 +81,12 @@ export function BatchQueueModal({ items, isOpen, isBusy, isProcessing, onClose, 
                 {vi ? 'OCR không đọc được chữ ở trang' : 'OCR found no text on pages'} {item.emptyOcrPages.join(', ')}
               </p>}
             </div>
-            {item.resultBlob && <button type="button" disabled={isBusy} onClick={() => onSave(item)}
+            {item.resultBlob && onSave && <button type="button" disabled={isBusy} onClick={() => onSave(item)}
               aria-label={`${saveLabel} ${source}`}
               className="rounded-md border border-slate-300 px-2.5 py-1 disabled:opacity-50">{saveLabel}</button>}
+            {item.resultBlob && !onSave && <EpubDownload blob={item.resultBlob} filename={name}
+              label={downloadLabel} ariaLabel={`${downloadLabel} ${source}`}
+              className="shrink-0 rounded-md border border-slate-300 px-2.5 py-1" />}
             {!isProcessing && <button type="button" disabled={isBusy} onClick={() => onRemove(item.id)}
               aria-label={`${t.batch.remove}: ${source}`} className="rounded-md p-1.5 text-slate-600 hover:bg-slate-100">
               <Trash2 size={16} />
